@@ -307,11 +307,15 @@ function M.ask(prompt)
   if not prompt or prompt == "" then
     vim.ui.input({ prompt = "Prompt: " }, function(input)
       if input and input ~= "" then
+        vim.cmd("redraw") -- limpia el prompt visual
         M.ask(input)
       end
     end)
     return
   end
+
+  -- Limpia cmdline si vino de :AI comando
+  vim.cmd("redraw")
 
   local bufnr = get_current_buffer()
   local selection = get_visual_selection()
