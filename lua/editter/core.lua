@@ -9,6 +9,9 @@ vim.api.nvim_set_hl(0, "DiffDelete", { default = true, bg = "#4a2d2d", fg = "#ec
 vim.api.nvim_set_hl(0, "DiffChange", { default = true, bg = "#4a4a2d", fg = "#ecec8f" })
 vim.api.nvim_set_hl(0, "DiffText", { default = true, bg = "#4a3d2d", fg = "#ecbe8f" })
 
+-- Highlight amarillo fuerte para editter
+vim.api.nvim_set_hl(0, "EditterHighlight", { bold = true, bg = "#4a4a00", fg = "#ffff00" })
+
 local function log(level, msg, data)
   local timestamp = os.date("%Y-%m-%d %H:%M:%S")
   local line = string.format("[%s] [%s] %s", timestamp, level:upper(), msg)
@@ -230,12 +233,12 @@ local function show_diff_inline(bufnr, old_lines, new_lines, start_line, end_lin
     -- Solo procesa líneas que existen en el buffer actual
     local buf_line_count = vim.api.nvim_buf_line_count(bufnr)
     if buf_line < buf_line_count then
-      -- Resalta la línea completa
-      vim.api.nvim_buf_add_highlight(bufnr, ns_diff, hl_group, buf_line, 0, -1)
-      -- Pone un '*' amarillo al final de la línea
-      vim.api.nvim_buf_set_extmark(bufnr, ns_diff, buf_line, -1, {
-        virt_text = { { " *", "WarningMsg" } },
-        virt_text_pos = "eol",
+      -- Resalta la línea completa en amarillo
+      vim.api.nvim_buf_add_highlight(bufnr, ns_diff, "DiffChange", buf_line, 0, -1)
+      -- También extmark para asegurar visibility
+      vim.api.nvim_buf_set_extmark(bufnr, ns_diff, buf_line, 0, {
+        line_hl_group = "DiffChange",
+        priority = 100,
       })
     end
   end
