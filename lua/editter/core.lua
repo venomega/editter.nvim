@@ -29,8 +29,8 @@ local function log_request(messages, tools, body)
   log("debug", "=== REQUEST ===")
   log("debug", "Messages count: " .. #messages)
   for i, m in ipairs(messages) do
-    local preview = m.content:sub(1, 200):gsub("\n", "\\n")
-    log("debug", "  [" .. i .. "] " .. m.role .. ": " .. preview .. (m.content:len() > 200 and "..." or ""))
+    log("debug", "  [" .. i .. "] role=" .. tostring(m.role) .. " len=" .. tostring(#m.content))
+    log("debug", "    CONTENT:" .. m.content)
   end
   log("debug", "Tools: " .. vim.inspect(tools))
   log("debug", "Body: " .. body)
@@ -41,7 +41,7 @@ local function log_response(status, body, return_val)
   log("debug", "curl return_val: " .. tostring(return_val))
   log("debug", "HTTP status: " .. tostring(status))
   log("debug", "Body length: " .. #body)
-  log("debug", "Body preview: " .. body:sub(1, 500):gsub("\n", "\\n") .. (#body > 500 and "..." or ""))
+  log("debug", "Body: " .. body)
 end
 
 local function log_tool_call(tool_call, result)
@@ -105,50 +105,89 @@ local function get_filetype(bufnr)
   return vim.api.nvim_get_option_value("filetype", { buf = bufnr })
 end
 
+-- Devuelve una ventana de ~500 líneas alrededor del cursor (250 antes + 249 después).
+-- Si estamos al final del archivo y no llegan a 500, expande hacia atrás mostrando más líneas previas.
+local function get_buffer_window(bufnr, cursor_row, total_lines)
+  local before = 250
+  local after = 249
+  local start_line = math.max(1, cursor_row - before)
+  local end_line = math.min(total_lines, cursor_row + after)
+
+  local shown = end_line - start_line + 1
+  if shown < 500 then
+    start_line = math.max(1, end_line - 499)
+  end
+
+  local lines = vim.api.nvim_buf_get_lines(bufnr, start_line - 1, end_line, false)
+  return lines, start_line, end_line
+end
+
 local function build_messages(prompt, bufnr, selection)
   local system_prompt = config.get("system_prompt")
   local filetype = get_filetype(bufnr)
-  local buffer_content, total_lines = get_buffer_content(bufnr)
+  local cursor = get_cursor_position()
+  local _, total_lines = get_buffer_content(bufnr)
 
   local messages = {
     {
       role = "system",
-      content = system_prompt
-        .. "\n\nContexto del archivo actual ("
-        .. filetype
-        .. ", "
-        .. total_lines
-        .. " líneas totales):\n```\n"
-        .. buffer_content
-        .. "\n```\n\nIMPORTANTE: El archivo tiene EXACTAMENTE "
-        .. total_lines
-        .. " líneas. Al usar edit_buffer, start_line y end_line deben estar entre 1 y "
-        .. total_lines
-        .. ". Si reemplazas todo el archivo, usa end_line = "
-        .. total_lines
-        .. ".",
+      content = system_prompt,
     },
   }
 
+  local context_text = ""
   if selection then
-    table.insert(messages, {
-      role = "user",
-      content = "Selección actual (líneas "
-        .. selection.start_row
-        .. "-"
-        .. selection.end_row
-        .. "):\n```\n"
-        .. selection.text
-        .. "\n```\n\nInstrucción: "
-        .. prompt,
-    })
+    context_text = context_text
+      .. "Selección actual (líneas "
+      .. selection.start_row
+      .. "-"
+      .. selection.end_row
+      .. "):\n```\n"
+      .. selection.text
+      .. "\n```\n\n"
   else
-    local cursor = get_cursor_position()
-    table.insert(messages, {
-      role = "user",
-      content = "Posición del cursor: línea " .. cursor.row .. ", columna " .. cursor.col .. "\n\nInstrucción: " .. prompt,
-    })
+    local lines, start_line, end_line = get_buffer_window(bufnr, cursor.row, total_lines)
+    local numbered_lines = {}
+    for i, line in ipairs(lines) do
+      local actual_line_num = start_line + i - 1
+      table.insert(numbered_lines, string.format("%d: %s", actual_line_num, line))
+    end
+    context_text = context_text
+      .. "Contexto del archivo actual ("
+      .. filetype
+      .. ", "
+      .. total_lines
+      .. " líneas totales, mostrando líneas "
+      .. start_line
+      .. "-"
+      .. end_line
+      .. " alrededor de la línea del cursor "
+      .. cursor.row
+      .. "):\n```\n"
+      .. table.concat(numbered_lines, "\n")
+      .. "\n```\n\nIMPORTANTE: El archivo tiene EXACTAMENTE "
+      .. total_lines
+      .. " líneas. Las líneas mostradas son del "
+      .. start_line
+      .. " al "
+      .. end_line
+      .. ". Al usar edit_buffer, start_line y end_line deben estar entre 1 y "
+      .. total_lines
+      .. ". Si reemplazas todo el archivo, usa start_line=1, end_line="
+      .. total_lines
+      .. "."
   end
+
+  table.insert(messages, {
+    role = "user",
+    content = context_text
+      .. "Posición del cursor: línea "
+      .. cursor.row
+      .. ", columna "
+      .. cursor.col
+      .. "\n\nInstrucción: "
+      .. prompt,
+  })
 
   return messages
 end
@@ -337,6 +376,24 @@ local function make_request(prompt, bufnr, selection, callback)
         local choice = data.choices[1]
         local msg = choice.message
 
+        log("debug", "=== MODEL THINKING / RESPONSE ===")
+        log("debug", "Finish reason: " .. tostring(choice.finish_reason))
+        if msg.reasoning then
+          log("debug", "MODEL REASONING: " .. tostring(msg.reasoning))
+        end
+        if msg.thinking then
+          log("debug", "MODEL THINKING: " .. tostring(msg.thinking))
+        end
+        if msg.reasoning_content then
+          log("debug", "MODEL REASONING_CONTENT: " .. tostring(msg.reasoning_content))
+        end
+        if msg.content then
+          local content_str = tostring(msg.content)
+          log("debug", "MODEL CONTENT: " .. content_str)
+        else
+          log("debug", "MODEL CONTENT: (vacío)")
+        end
+
         if msg.tool_calls and #msg.tool_calls > 0 then
           local results = {}
           for _, tool_call in ipairs(msg.tool_calls) do
@@ -346,7 +403,7 @@ local function make_request(prompt, bufnr, selection, callback)
           end
           callback(true, table.concat(results, "; "))
         elseif msg.content then
-          local text = msg.content
+          local text = tostring(msg.content)
           if selection then
             local lines = vim.split(text, "\n", { plain = true })
             vim.api.nvim_buf_set_text(

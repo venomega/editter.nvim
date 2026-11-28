@@ -5,7 +5,7 @@ M.defaults = {
     endpoint = "https://api.openai.com/v1/chat/completions",
     model = "gpt-4o-mini",
     api_key = nil,
-    timeout = 30000,
+    timeout = 60000,
   },
   system_prompt = "Eres un asistente de programación experto. Responde solo con código, sin explicaciones ni markdown.",
   keymap = nil,
