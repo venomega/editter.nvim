@@ -3,6 +3,12 @@ local Job = require("plenary.job")
 
 local LOG_FILE = "/tmp/editter.log"
 
+-- Asegura highlights existan (fallback si colorscheme no los define)
+vim.api.nvim_set_hl(0, "DiffAdd", { default = true, bg = "#2d4a2d", fg = "#8fec8f" })
+vim.api.nvim_set_hl(0, "DiffDelete", { default = true, bg = "#4a2d2d", fg = "#ec8f8f" })
+vim.api.nvim_set_hl(0, "DiffChange", { default = true, bg = "#4a4a2d", fg = "#ecec8f" })
+vim.api.nvim_set_hl(0, "DiffText", { default = true, bg = "#4a3d2d", fg = "#ecbe8f" })
+
 local function log(level, msg, data)
   local timestamp = os.date("%Y-%m-%d %H:%M:%S")
   local line = string.format("[%s] [%s] %s", timestamp, level:upper(), msg)
@@ -197,18 +203,77 @@ local function get_tools(total_lines)
   }
 end
 
+local ns_diff = vim.api.nvim_create_namespace("editter_diff")
+
+local function show_diff_inline(bufnr, old_lines, new_lines, start_line, end_line)
+  log("debug", "show_diff_inline called", { bufnr = bufnr, start_line = start_line, end_line = end_line, old_lines = old_lines, new_lines = new_lines })
+  -- Limpia highlights previos
+  vim.api.nvim_buf_clear_namespace(bufnr, ns_diff, 0, -1)
+
+  local max_len = math.max(#old_lines, #new_lines)
+  local line_offset = start_line - 1
+
+  for i = 1, max_len do
+    local old_line = old_lines[i]
+    local new_line = new_lines[i]
+    local buf_line = line_offset + i - 1
+
+    log("debug", "Processing line", { i = i, buf_line = buf_line, old = old_line, new = new_line })
+
+    local hl_group = "DiffChange"
+    if old_line and not new_line then
+      hl_group = "DiffDelete"
+    elseif new_line and not old_line then
+      hl_group = "DiffAdd"
+    end
+
+    -- Solo procesa líneas que existen en el buffer actual
+    local buf_line_count = vim.api.nvim_buf_line_count(bufnr)
+    if buf_line < buf_line_count then
+      -- Resalta la línea completa
+      vim.api.nvim_buf_add_highlight(bufnr, ns_diff, hl_group, buf_line, 0, -1)
+      -- Pone un '*' amarillo al final de la línea
+      vim.api.nvim_buf_set_extmark(bufnr, ns_diff, buf_line, -1, {
+        virt_text = { { " *", "WarningMsg" } },
+        virt_text_pos = "eol",
+      })
+    end
+  end
+
+  -- Se borra automáticamente a los 5 segundos
+  vim.defer_fn(function()
+    if vim.api.nvim_buf_is_valid(bufnr) then
+      vim.api.nvim_buf_clear_namespace(bufnr, ns_diff, 0, -1)
+    end
+  end, 5000)
+
+  log("debug", "show_diff_inline completed")
+end
+
 local function execute_tool_call(bufnr, tool_call, selection)
   local fn = tool_call["function"]
   local args = vim.json.decode(fn.arguments)
 
   if fn.name == "edit_buffer" then
+    -- Captura líneas ANTES del cambio
+    local old_lines = vim.api.nvim_buf_get_lines(bufnr, args.start_line - 1, args.end_line, false)
     local lines = vim.split(args.new_content, "\n", { plain = true })
     vim.api.nvim_buf_set_text(bufnr, args.start_line - 1, 0, args.end_line - 1, -1, lines)
+    -- Captura líneas DESPUÉS del cambio
+    local new_lines = vim.api.nvim_buf_get_lines(bufnr, args.start_line - 1, args.start_line - 1 + #lines, false)
+    -- Muestra diff inline
+    vim.schedule(function()
+      show_diff_inline(bufnr, old_lines, new_lines, args.start_line, args.end_line)
+    end)
     return "Editado líneas " .. args.start_line .. "-" .. args.end_line
   elseif fn.name == "insert_at_cursor" then
     local cursor = get_cursor_position()
     local lines = vim.split(args.content, "\n", { plain = true })
     vim.api.nvim_buf_set_text(bufnr, cursor.row - 1, cursor.col - 1, cursor.row - 1, cursor.col - 1, lines)
+    local new_lines = vim.api.nvim_buf_get_lines(bufnr, cursor.row - 1, cursor.row - 1 + #lines, false)
+    vim.schedule(function()
+      show_diff_inline(bufnr, {}, new_lines, cursor.row, cursor.row + #lines - 1)
+    end)
     return "Insertado en cursor (línea " .. cursor.row .. ")"
   end
 
